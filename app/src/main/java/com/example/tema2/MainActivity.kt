@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
 import android.util.Log
+import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
@@ -14,19 +15,23 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -46,7 +51,7 @@ class MainActivity : ComponentActivity() {
 
     private val requestPermission = registerForActivityResult(
         ActivityResultContracts.RequestPermission()
-    ) { /* User responded to notification permission prompt */ }
+    ) { /* Permission result handled */ }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -63,7 +68,6 @@ class MainActivity : ComponentActivity() {
             }
         }
 
-        // Copy this token from Logcat (filter: FCM_TOKEN) to test Push Notifications
         FirebaseMessaging.getInstance().token.addOnSuccessListener { token ->
             Log.d("FCM_TOKEN", token)
         }
@@ -74,13 +78,31 @@ class MainActivity : ComponentActivity() {
                     onAddClick = {
                         startActivity(Intent(this, TaskDetailActivity::class.java))
                     },
+                    onFinishedClick = {
+                        startActivity(Intent(this, CompletedTasksActivity::class.java))
+                    },
                     onTaskClick = { task ->
                         val intent = Intent(this, TaskDetailActivity::class.java).apply {
                             putExtra("TASK_ID", task.id)
                             putExtra("TASK_TITLE", task.title)
                             putExtra("TASK_DESC", task.description)
+                            putExtra("TASK_TIMER", task.timerTriggerAt)
                         }
                         startActivity(intent)
+                    },
+                    onMarkDone = { task ->
+                        NotificationHelper.cancelTimer(applicationContext, task.id)
+                        FirebaseFirestore.getInstance()
+                            .collection("tasks")
+                            .document(task.id)
+                            .update("completed", true)
+                            .addOnFailureListener { e ->
+                                Toast.makeText(
+                                    applicationContext,
+                                    "Update failed: ${e.message}",
+                                    Toast.LENGTH_LONG
+                                ).show()
+                            }
                     }
                 )
             }
@@ -92,13 +114,14 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun TaskListScreen(
     onAddClick: () -> Unit,
-    onTaskClick: (Task) -> Unit
+    onFinishedClick: () -> Unit,
+    onTaskClick: (Task) -> Unit,
+    onMarkDone: (Task) -> Unit
 ) {
     val db = remember { FirebaseFirestore.getInstance() }
     val tasks = remember { mutableStateListOf<Task>() }
     var errorMessage by remember { mutableStateOf<String?>(null) }
 
-    // READ: Real-time Firestore listener
     DisposableEffect(Unit) {
         val listener = db.collection("tasks").addSnapshotListener { snapshots, error ->
             if (error != null) {
@@ -109,7 +132,7 @@ fun TaskListScreen(
             tasks.clear()
             snapshots?.documents?.forEach { doc ->
                 val task = doc.toObject(Task::class.java)?.copy(id = doc.id)
-                if (task != null) tasks.add(task)
+                if (task != null && !task.completed) tasks.add(task)
             }
         }
         onDispose { listener.remove() }
@@ -117,7 +140,14 @@ fun TaskListScreen(
 
     Scaffold(
         topBar = {
-            TopAppBar(title = { Text("My Tasks") })
+            TopAppBar(
+                title = { Text("My Tasks") },
+                actions = {
+                    TextButton(onClick = onFinishedClick) {
+                        Text("Finished")
+                    }
+                }
+            )
         },
         floatingActionButton = {
             FloatingActionButton(onClick = onAddClick) {
@@ -142,7 +172,7 @@ fun TaskListScreen(
                 }
                 tasks.isEmpty() -> {
                     Text(
-                        text = "No tasks yet. Tap + to add one.",
+                        text = "No active tasks. Tap + to add one.",
                         modifier = Modifier.align(Alignment.Center)
                     )
                 }
@@ -157,17 +187,46 @@ fun TaskListScreen(
                                     .fillMaxWidth()
                                     .clickable { onTaskClick(task) }
                             ) {
-                                Column(modifier = Modifier.padding(16.dp)) {
-                                    Text(
-                                        text = task.title,
-                                        style = MaterialTheme.typography.titleMedium
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(horizontal = 8.dp, vertical = 12.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Checkbox(
+                                        checked = false,
+                                        onCheckedChange = { onMarkDone(task) }
                                     )
-                                    if (task.description.isNotBlank()) {
-                                        Spacer(modifier = Modifier.height(4.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
                                         Text(
-                                            text = task.description,
-                                            style = MaterialTheme.typography.bodyMedium
+                                            text = task.title,
+                                            style = MaterialTheme.typography.titleMedium
                                         )
+                                        if (task.description.isNotBlank()) {
+                                            Spacer(modifier = Modifier.height(2.dp))
+                                            Text(
+                                                text = task.description,
+                                                style = MaterialTheme.typography.bodyMedium
+                                            )
+                                        }
+                                        if (task.timerTriggerAt > 0L) {
+                                            Spacer(modifier = Modifier.height(4.dp))
+                                            val expired = task.timerTriggerAt <= System.currentTimeMillis()
+                                            Text(
+                                                text = if (expired) {
+                                                    "Timer expired"
+                                                } else {
+                                                    "Timer: ${NotificationHelper.formatTime(task.timerTriggerAt)}"
+                                                },
+                                                style = MaterialTheme.typography.labelMedium,
+                                                color = if (expired) {
+                                                    MaterialTheme.colorScheme.error
+                                                } else {
+                                                    MaterialTheme.colorScheme.primary
+                                                }
+                                            )
+                                        }
                                     }
                                 }
                             }

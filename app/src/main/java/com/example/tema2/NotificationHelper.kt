@@ -1,14 +1,20 @@
 package com.example.tema2
 
 import android.Manifest
+import android.app.AlarmManager
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 object NotificationHelper {
     const val CHANNEL_ID = "tasks_channel"
@@ -41,5 +47,46 @@ object NotificationHelper {
             .build()
 
         NotificationManagerCompat.from(context).notify(id, notification)
+    }
+
+    fun scheduleTimer(context: Context, taskId: String, taskTitle: String, triggerAtMillis: Long) {
+        if (triggerAtMillis <= System.currentTimeMillis()) return
+
+        val alarmManager = context.getSystemService(AlarmManager::class.java)
+        val intent = Intent(context, TaskTimerReceiver::class.java).apply {
+            putExtra("TASK_ID", taskId)
+            putExtra("TASK_TITLE", taskTitle)
+        }
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            taskId.hashCode(),
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && !alarmManager.canScheduleExactAlarms()) {
+            alarmManager.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+        } else {
+            alarmManager.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, triggerAtMillis, pendingIntent)
+        }
+    }
+
+    fun cancelTimer(context: Context, taskId: String) {
+        val alarmManager = context.getSystemService(AlarmManager::class.java)
+        val intent = Intent(context, TaskTimerReceiver::class.java)
+        val pendingIntent = PendingIntent.getBroadcast(
+            context,
+            taskId.hashCode(),
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (pendingIntent != null) {
+            alarmManager.cancel(pendingIntent)
+            pendingIntent.cancel()
+        }
+    }
+
+    fun formatTime(millis: Long): String {
+        return SimpleDateFormat("HH:mm:ss", Locale.getDefault()).format(Date(millis))
     }
 }
